@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Ultimate MIDI Visualizer (Key Style Switch)</title>
+<style>
+  body {
+    margin: 0;
+    background: #111;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #controls {
+    background: rgba(30,30,30,0.85);
+    padding: 8px;
+    display: flex;
+    gap: 10px;
+    color: white;
+    font-family: sans-serif;
+    font-size: 14px;
+    z-index: 10;
+    flex-wrap: wrap;
+  }
+  canvas {
+    background: #222;
+    image-rendering: pixelated;
+  }
+</style>
+</head>
+<body>
+<div id="controls">
+  <label>Style:
+    <select id="styleSelect">
+      <option value="rainbow">Rainbow</option>
+      <option value="solid">Solid</option>
+      <option value="solid_particles">Solid + Particles</option>
+      <option value="rgb">RGB</option>
+      <option value="rgb_particles">RGB + Particles</option>
+      <option value="fire">Fire</option>
+      <option value="lightning">Lightning</option>
+    </select>
+  </label>
+  <label id="colorLabel">Color:
+    <select id="colorSelect">
+      <option value="#ff0000">Red</option>
+      <option value="#00ff00">Green</option>
+      <option value="#0000ff">Blue</option>
+      <option value="#ffff00">Yellow</option>
+      <option value="#ff00ff">Magenta</option>
+      <option value="#00ffff">Cyan</option>
+      <option value="#ffffff">White</option>
+      <option value="#ffa500">Orange</option>
+      <option value="#800080">Purple</option>
+    </select>
+  </label>
+  <label id="rgbLabel">RGB Speed:
+    <select id="rgbSpeed">
+      <option value="0.5">Slow</option>
+      <option value="1">Medium</option>
+      <option value="3">Fast</option>
+    </select>
+  </label>
+  <label>Key Style:
+    <select id="keyStyleSelect">
+      <option value="original">Original</option>
+      <option value="tapered">Tapered</option>
+      <option value="thin_tapered">Thin Tapered</option>
+    </select>
+  </label>
+  <label>Show Keys:
+    <input type="checkbox" id="keysToggle" checked>
+  </label>
+  <label>Transparent:
+    <input type="checkbox" id="transparentToggle">
+  </label>
+</div>
+
+<canvas id="visualizer" width="1000" height="400"></canvas>
+<script>
+const canvas = document.getElementById("visualizer");
+const ctx = canvas.getContext("2d");
+
+const NUM_KEYS = 88;
+let activeNotes = [];
+let hue = 0;
+
+// UI elements
+const styleSelect = document.getElementById("styleSelect");
+const colorSelect = document.getElementById("colorSelect");
+const rgbSpeedSelect = document.getElementById("rgbSpeed");
+const keyStyleSelect = document.getElementById("keyStyleSelect");
+const keysToggle = document.getElementById("keysToggle");
+const transparentToggle = document.getElementById("transparentToggle");
+const colorLabel = document.getElementById("colorLabel");
+const rgbLabel = document.getElementById("rgbLabel");
+
+// Key measurements depend on style
+function getWhiteKeyWidth() {
+  let base = canvas.width / 52;
+  if (keyStyleSelect.value === "thin_tapered") base *= 0.95;
+  return base;
+}
+function getBlackKeyWidth() {
+  return getWhiteKeyWidth() * 0.6;
+}
+function getKeyboardOffset() {
+  if (keyStyleSelect.value === "thin_tapered") {
+    return (canvas.width - (getWhiteKeyWidth() * 52)) / 2;
+  }
+  return 0;
+}
+
+// Position helpers
+function isBlackKey(midiNote) {
+  return [1, 3, 6, 8, 10].includes(midiNote % 12);
+}
+function getNoteXPosition(midiNote) {
+  let whiteIndex = 0;
+  for (let i = 21; i < midiNote; i++) {
+    if (!isBlackKey(i)) whiteIndex++;
+  }
+  if (isBlackKey(midiNote)) {
+    let prevWhite = midiNote - 1;
+    while (isBlackKey(prevWhite)) prevWhite--;
+    let whitePos = getNoteXPosition(prevWhite);
+    return whitePos + getWhiteKeyWidth() - getBlackKeyWidth() / 2;
+  } else {
+    return getKeyboardOffset() + whiteIndex * getWhiteKeyWidth();
+  }
+}
+function getNoteWidth(midiNote) {
+  return isBlackKey(midiNote) ? getBlackKeyWidth() : getWhiteKeyWidth();
+}
+
+// Draw piano
+function drawPiano() {
+  let whiteX = getKeyboardOffset();
+  const whiteKeyHeight = 20;
+  const blackKeyHeight = whiteKeyHeight * 0.65;
+
+  // Draw white keys
+  for (let midiNote = 21; midiNote <= 108; midiNote++) {
+    if (!isBlackKey(midiNote)) {
+      ctx.fillStyle = "#fff";
+      if (keyStyleSelect.value === "original") {
+        ctx.fillRect(whiteX, canvas.height - whiteKeyHeight, getWhiteKeyWidth(), whiteKeyHeight);
+      } else {
+        // tapered keys
+        ctx.fillRect(whiteX, canvas.height - whiteKeyHeight, getWhiteKeyWidth(), whiteKeyHeight);
+        ctx.fillRect(whiteX + getBlackKeyWidth()/2, canvas.height - whiteKeyHeight, getWhiteKeyWidth() - getBlackKeyWidth(), whiteKeyHeight * 0.65);
+      }
+      ctx.strokeStyle = "#555";
+      ctx.strokeRect(whiteX, canvas.height - whiteKeyHeight, getWhiteKeyWidth(), whiteKeyHeight);
+      whiteX += getWhiteKeyWidth();
+    }
+  }
+  // Draw black keys
+  for (let midiNote = 21; midiNote <= 108; midiNote++) {
+    if (isBlackKey(midiNote)) {
+      let x = getNoteXPosition(midiNote);
+      ctx.fillStyle = "#000";
+      ctx.fillRect(x, canvas.height - whiteKeyHeight, getBlackKeyWidth(), blackKeyHeight);
+    }
+  }
+}
+
+// Particle class
+class Particle {
+  constructor(x, y, color, type) {
+    this.x = x;
+    this.y = y;
+    this.vx = (Math.random() - 0.5) * 2;
+    this.vy = -Math.random() * 2 - 1;
+    this.size = Math.random() * 3 + 2;
+    this.life = 1;
+    this.color = color;
+    this.type = type;
+  }
+  update() {
+    this.x += this.vx;
+    this.y += this.vy;
+    this.size *= 0.96;
+    this.life -= 0.03;
+  }
+  draw() {
+    ctx.globalAlpha = this.life;
+    if (this.type === "lightning") {
+      ctx.strokeStyle = this.color;
+      ctx.beginPath();
+      ctx.moveTo(this.x, this.y);
+      ctx.lineTo(this.x + (Math.random() - 0.5) * 10, this.y - 10);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+// Note block class
+class NoteBlock {
+  constructor(note, velocity, style) {
+    this.note = note;
+    this.x = getNoteXPosition(note);
+    this.y = canvas.height - 20;
+    this.width = getNoteWidth(note);
+    this.height = 20;
+    this.speed = 2;
+    this.age = 0;
+    this.held = true;
+    this.style = style;
+    this.particles = [];
+
+    let color = getBlockColor(style);
+    if (style.includes("particles") || style === "fire" || style === "lightning") {
+      let type = style === "fire" ? "fire" : style === "lightning" ? "lightning" : "burst";
+      for (let i = 0; i < 10; i++) {
+        this.particles.push(new Particle(this.x + this.width/2, this.y, color, type));
+      }
+    }
+  }
+  update() {
+    if (this.held) {
+      this.height += 2;
+      this.y -= 2;
+      if (this.style === "fire") {
+        for (let i = 0; i < 2; i++) {
+          this.particles.push(new Particle(this.x + this.width/2, this.y, `hsl(${Math.random()*30},100%,50%)`, "fire"));
+        }
+      }
+      if (this.style === "lightning") {
+        for (let i = 0; i < 2; i++) {
+          this.particles.push(new Particle(this.x + this.width/2, this.y, "#00ffff", "lightning"));
+        }
+      }
+    } else {
+      this.y -= this.speed;
+      this.age++;
+    }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      this.particles[i].update();
+      if (this.particles[i].life <= 0) this.particles.splice(i, 1);
+    }
+  }
+  draw() {
+    if (this.style === "rainbow") {
+      ctx.fillStyle = `hsl(${(this.note - 21) * 4}, 80%, 50%)`;
+    } else if (this.style.startsWith("solid")) {
+      ctx.fillStyle = colorSelect.value;
+    } else if (this.style.startsWith("rgb")) {
+      ctx.fillStyle = `hsl(${hue}, 100%, 50%)`;
+    } else if (this.style === "fire") {
+      let gradient = ctx.createLinearGradient(this.x, this.y, this.x, this.y + this.height);
+      const flicker = Math.random() * 20;
+      gradient.addColorStop(0, `hsl(${20+flicker},100%,40%)`);
+      gradient.addColorStop(0.5, `hsl(${40+flicker},100%,50%)`);
+      gradient.addColorStop(1, `hsl(${55+flicker},100%,60%)`);
+      ctx.fillStyle = gradient;
+    } else if (this.style === "lightning") {
+      ctx.fillStyle = "#00ffff";
+    }
+    ctx.fillRect(this.x, this.y, this.width, this.height);
+    for (let p of this.particles) p.draw();
+  }
+}
+
+// MIDI setup
+if (navigator.requestMIDIAccess) {
+  navigator.requestMIDIAccess().then(onMIDISuccess, onMIDIFailure);
+} else {
+  alert("Web MIDI API not supported.");
+}
+function onMIDISuccess(midiAccess) {
+  for (let input of midiAccess.inputs.values()) {
+    input.onmidimessage = getMIDIMessage;
+  }
+}
+function onMIDIFailure() { alert("Could not access MIDI devices."); }
+function getMIDIMessage(message) {
+  const [command, note, velocity] = message.data;
+  if (command === 144 && velocity > 0) {
+    activeNotes.push(new NoteBlock(note, velocity, styleSelect.value));
+  } else if (command === 128 || (command === 144 && velocity === 0)) {
+    for (let block of activeNotes) {
+      if (block.note === note && block.held) block.held = false;
+    }
+  }
+}
+
+function getBlockColor(style) {
+  if (style.startsWith("rgb")) return `hsl(${hue}, 100%, 50%)`;
+  if (style.startsWith("solid")) return colorSelect.value;
+  if (style === "rainbow") return `hsl(${(Math.random()*360)},80%,50%)`;
+  if (style === "fire") return `hsl(${Math.random()*30},100%,50%)`;
+  if (style === "lightning") return "#00ffff";
+}
+
+// Animation loop
+function animate() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if (styleSelect.value.startsWith("rgb")) {
+    hue += parseFloat(rgbSpeedSelect.value);
+    if (hue > 360) hue -= 360;
+  }
+  for (let i = activeNotes.length - 1; i >= 0; i--) {
+    let block = activeNotes[i];
+    block.update();
+    block.draw();
+    if (block.y + block.height < 0 || block.age > 200) activeNotes.splice(i,1);
+  }
+  if (keysToggle.checked) drawPiano();
+  requestAnimationFrame(animate);
+}
+animate();
+
+// UI events
+styleSelect.addEventListener("change", updateControls);
+transparentToggle.addEventListener("change", () => {
+  if (transparentToggle.checked) {
+    document.body.style.background = "transparent";
+    canvas.style.background = "transparent";
+  } else {
+    document.body.style.background = "#111";
+    canvas.style.background = "#222";
+  }
+});
+function updateControls() {
+  let s = styleSelect.value;
+  colorLabel.style.display = s.startsWith("solid") ? "inline-block" : "none";
+  rgbLabel.style.display = s.startsWith("rgb") ? "inline-block" : "none";
+}
+updateControls();
+</script>
+</body>
+</html>
