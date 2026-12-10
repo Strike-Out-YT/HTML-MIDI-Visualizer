@@ -101,3 +101,114 @@
                             <ComboBoxItem Content="Lightning" Tag="Lightning" />
                         </ComboBox>
                     </StackPanel>
+                    <!-- Color -->
+                    <StackPanel x:Name="ColorPanel" Orientation="Horizontal" Margin="0,2,12,2" Visibility="Collapsed">
+                        <TextBlock Text="Color:" Foreground="{StaticResource TextMutedBrush}" FontSize="12" Margin="0,0,6,0" />
+                        <ComboBox x:Name="ColorCombo" Width="95" SelectionChanged="ColorCombo_SelectionChanged">
+                            <ComboBoxItem Content="Red" Tag="#FF0000" IsSelected="True" />
+                            <ComboBoxItem Content="Green" Tag="#00FF00" />
+                            <ComboBoxItem Content="Blue" Tag="#0000FF" />
+                            <ComboBoxItem Content="Yellow" Tag="#FFFF00" />
+                            <ComboBoxItem Content="Magenta" Tag="#FF00FF" />
+                            <ComboBoxItem Content="Cyan" Tag="#00FFFF" />
+                            <ComboBoxItem Content="White" Tag="#FFFFFF" />
+                            <ComboBoxItem Content="Orange" Tag="#FFA500" />
+                            <ComboBoxItem Content="Purple" Tag="#800080" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <!-- RGB Speed -->
+                    <StackPanel x:Name="RgbSpeedPanel" Orientation="Horizontal" Margin="0,2,12,2" Visibility="Collapsed">
+                        <TextBlock Text="RGB Speed:" Foreground="{StaticResource TextMutedBrush}" FontSize="12" Margin="0,0,6,0" />
+                        <ComboBox x:Name="RgbSpeedCombo" Width="90" SelectionChanged="RgbSpeedCombo_SelectionChanged">
+                            <ComboBoxItem Content="Slow" Tag="0.5" />
+                            <ComboBoxItem Content="Medium" Tag="1.0" IsSelected="True" />
+                            <ComboBoxItem Content="Fast" Tag="3.0" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <!-- Key Style -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,12,2">
+                        <TextBlock Text="Keys:" Foreground="{StaticResource TextMutedBrush}" FontSize="12" Margin="0,0,6,0" />
+                        <ComboBox x:Name="KeyStyleCombo" Width="110" SelectionChanged="KeyStyleCombo_SelectionChanged">
+                            <ComboBoxItem Content="Original" Tag="Original" IsSelected="True" />
+                            <ComboBoxItem Content="Tapered" Tag="Tapered" />
+                            <ComboBoxItem Content="Thin Tapered" Tag="ThinTapered" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <!-- Toggles -->
+                    <CheckBox x:Name="ShowKeysCheck"
+                              Content="Show Keys"
+                              IsChecked="True"
+                              Margin="0,2,12,2"
+                              Checked="ShowKeysCheck_Changed"
+                              Unchecked="ShowKeysCheck_Changed" />
+
+                    <CheckBox x:Name="TransparentCheck"
+                              Content="Transparent"
+                              IsChecked="False"
+                              Margin="0,2,12,2"
+                              Checked="TransparentCheck_Changed"
+                              Unchecked="TransparentCheck_Changed" />
+
+                    <!-- Sound & SoundFont -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,12,2">
+                        <CheckBox x:Name="SoundCheck"
+                                  Content="Sound"
+                                  IsChecked="True"
+                                  Margin="0,0,8,0"
+                                  Checked="SoundCheck_Changed"
+                                  Unchecked="SoundCheck_Changed" />
+                        <Button x:Name="LoadSf2Button"
+                                Content="Load SF2..."
+                                ToolTip="Load a .sf2 SoundFont file"
+                                Padding="9,4"
+                                Click="LoadSf2_Click" />
+                        <TextBlock x:Name="SoundFontLabel"
+                                   Text="Windows GS Synth (Default)"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="11.5"
+                                   Margin="8,0,0,0"
+                                   MaxWidth="130"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <!-- Record & Falling Note Playback -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
+                        <Button x:Name="RecordButton"
+                                Content="● Rec"
+                                ToolTip="Record live MIDI performance to a .mid file"
+                                Padding="9,4"
+                                Margin="0,0,6,0"
+                                Click="RecordButton_Click" />
+                        <Button x:Name="LoadMidiButton"
+                                Content="Load MIDI..."
+                                ToolTip="Load a .mid file for Synthesia falling-note playback"
+                                Padding="9,4"
+                                Margin="0,0,6,0"
+                                Click="LoadMidiButton_Click" />
+                        <Button x:Name="PlayPauseButton"
+                                Content="▶ Play"
+                                IsEnabled="False"
+                                Padding="9,4"
+                                Margin="0,0,4,0"
+                                Click="PlayPauseButton_Click" />
+                        <Button x:Name="StopPlaybackButton"
+                                Content="■"
+                                ToolTip="Stop playback and return to live mode"
+                                IsEnabled="False"
+                                Padding="8,4"
+                                Click="StopPlaybackButton_Click" />
+                    </StackPanel>
+                </WrapPanel>
+            </Border>
+
+            <!-- Visualizer Canvas -->
+            <local:VisualizerControl x:Name="Visualizer"
+                                     Grid.Row="2"
+                                     MouseDoubleClick="Visualizer_MouseDoubleClick"
+                                     MouseLeftButtonDown="Visualizer_MouseLeftButtonDown" />
+        </Grid>
+    </Border>
+</Window>
