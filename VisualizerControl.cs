@@ -24,14 +24,24 @@ public enum KeyStyle
 
 public sealed class VisualizerControl : FrameworkElement
 {
-    private const int MinMidiNote = 21;
-    private const int MaxMidiNote = 108;
-    private const int WhiteKeyCount = 52;
     private const double WhiteKeyHeight = 46;
+    private const double FallSpeedPxPerMs = 0.22; // Speed for downward tutorial notes
+
+    private int _minMidiNote = 21; // A0 (88-key default)
+    private int _maxMidiNote = 108; // C8
+    private int _whiteKeyCount = 52;
 
     private readonly List<NoteBlock> _activeNotes = new();
+    private readonly List<Particle> _globalParticles = new();
     private readonly Dictionary<int, NoteBlock> _mouseHeldNotes = new();
+    private readonly HashSet<int> _playbackHeldNotes = new();
     private readonly Random _rng = new();
+
+    private List<PlaybackNote> _playbackNotes = new();
+    private double _playbackTimeMs;
+    private bool _isPlaybackMode;
+    private bool _isPlayingBack;
+
     private double _hue;
     private DateTime _lastFrame = DateTime.UtcNow;
 
@@ -42,6 +52,7 @@ public sealed class VisualizerControl : FrameworkElement
     public bool ShowKeys { get; set; } = true;
     public bool IsTransparent { get; set; }
     public SoundEngine? SoundEngine { get; set; }
+    public bool IsPlayingBack => _isPlayingBack;
 
     public VisualizerControl()
     {
@@ -54,9 +65,62 @@ public sealed class VisualizerControl : FrameworkElement
         Unloaded += (_, _) => CompositionTarget.Rendering -= OnRendering;
     }
 
+    public void SetKeyRange(int keyCount)
+    {
+        (_minMidiNote, _maxMidiNote) = keyCount switch
+        {
+            76 => (28, 103), // E1 to G7
+            61 => (36, 96),  // C2 to C7
+            49 => (36, 84),  // C2 to C6
+            25 => (48, 72),  // C3 to C5
+            _ => (21, 108)   // A0 to C8 (88 keys)
+        };
+
+        int whites = 0;
+        for (int n = _minMidiNote; n <= _maxMidiNote; n++)
+        {
+            if (!IsBlackKey(n)) whites++;
+        }
+        _whiteKeyCount = Math.Max(1, whites);
+        InvalidateVisual();
+    }
+
+    public void LoadPlaybackNotes(List<PlaybackNote> notes)
+    {
+        StopPlayback();
+        _playbackNotes = notes;
+        _playbackTimeMs = -2000; // 2-second lead-in before the first notes hit the keys
+        _isPlaybackMode = true;
+        _isPlayingBack = true;
+    }
+
+    public void PausePlayback()
+    {
+        _isPlayingBack = false;
+        _playbackHeldNotes.Clear();
+        SoundEngine?.AllNotesOff();
+    }
+
+    public void ResumePlayback()
+    {
+        if (_isPlaybackMode)
+            _isPlayingBack = true;
+    }
+
+    public void StopPlayback()
+    {
+        _isPlaybackMode = false;
+        _isPlayingBack = false;
+        _playbackNotes.Clear();
+        _playbackHeldNotes.Clear();
+        _globalParticles.Clear();
+        SoundEngine?.AllNotesOff();
+        InvalidateVisual();
+    }
+
     public void NoteOn(int midiNote, int velocity, bool playAudio = true)
     {
-        if (midiNote < MinMidiNote || midiNote > MaxMidiNote) return;
+        if (midiNote < _minMidiNote || midiNote > _maxMidiNote) return;
         _activeNotes.Add(new NoteBlock(midiNote, velocity, VisualStyle, SolidColor, _hue, ActualHeight, this, _rng));
         if (playAudio) SoundEngine?.NoteOn(midiNote, velocity);
     }
@@ -74,7 +138,8 @@ public sealed class VisualizerControl : FrameworkElement
     private void OnRendering(object? sender, EventArgs e)
     {
         var now = DateTime.UtcNow;
-        double dt = Math.Clamp((now - _lastFrame).TotalSeconds * 60.0, 0.25, 3.0);
+        double elapsedSeconds = Math.Clamp((now - _lastFrame).TotalSeconds, 0.001, 0.05);
+        double dt = elapsedSeconds * 60.0;
         _lastFrame = now;
 
         if (VisualStyle is VisualStyle.Rgb or VisualStyle.RgbParticles)
@@ -82,6 +147,7 @@ public sealed class VisualizerControl : FrameworkElement
             _hue = (_hue + RgbSpeed * dt) % 360.0;
         }
 
+        // Update live rising note bars
         for (int i = _activeNotes.Count - 1; i >= 0; i--)
         {
             var block = _activeNotes[i];
@@ -92,9 +158,68 @@ public sealed class VisualizerControl : FrameworkElement
             }
         }
 
+        // Update downward-falling MIDI tutorial playback
+        if (_isPlaybackMode && _isPlayingBack)
+        {
+            _playbackTimeMs += elapsedSeconds * 1000.0;
+            UpdatePlaybackState(dt);
+        }
+
+        for (int i = _globalParticles.Count - 1; i >= 0; i--)
+        {
+            _globalParticles[i].Update(dt);
+            if (_globalParticles[i].Life <= 0) _globalParticles.RemoveAt(i);
+        }
+
         InvalidateVisual();
     }
 
+    private void UpdatePlaybackState(double dt)
+    {
+        double keyboardTop = ActualHeight - WhiteKeyHeight;
+        double w = ActualWidth;
+
+        foreach (var note in _playbackNotes)
+        {
+            if (note.NoteNumber < _minMidiNote || note.NoteNumber > _maxMidiNote) continue;
+
+            // Trigger Note-On when the falling bar reaches the keyboard
+            if (!note.AudioTriggered && _playbackTimeMs >= note.StartTimeMs)
+            {
+                note.AudioTriggered = true;
+                _playbackHeldNotes.Add(note.NoteNumber);
+                SoundEngine?.NoteOn(note.NoteNumber, note.Velocity);
+
+                if (!note.SpawnedHitParticles && VisualStyle is VisualStyle.SolidParticles or VisualStyle.RgbParticles or VisualStyle.Fire or VisualStyle.Lightning)
+                {
+                    note.SpawnedHitParticles = true;
+                    double x = GetNoteXPosition(note.NoteNumber, w) + GetNoteWidth(note.NoteNumber, w) / 2.0;
+                    string pType = VisualStyle == VisualStyle.Fire ? "fire" : VisualStyle == VisualStyle.Lightning ? "lightning" : "burst";
+                    Color pCol = GetStyleColor(note.NoteNumber, VisualStyle, SolidColor, _hue, _minMidiNote, _rng);
+                    for (int i = 0; i < 8; i++)
+                        _globalParticles.Add(new Particle(x, keyboardTop, pCol, pType, _rng));
+                }
+            }
+
+            // Continuous fire/lightning particles while held during playback
+            if (note.AudioTriggered && !note.AudioStopped && VisualStyle is VisualStyle.Fire or VisualStyle.Lightning)
+            {
+                double x = GetNoteXPosition(note.NoteNumber, w) + GetNoteWidth(note.NoteNumber, w) / 2.0;
+                if (VisualStyle == VisualStyle.Fire)
+                    _globalParticles.Add(new Particle(x, keyboardTop, HslToColor(_rng.NextDouble() * 30, 1, 0.5), "fire", _rng));
+                else
+                    _globalParticles.Add(new Particle(x, keyboardTop, Colors.Cyan, "lightning", _rng));
+            }
+
+            // Trigger Note-Off when the tail of the falling bar passes the keyboard
+            if (!note.AudioStopped && _playbackTimeMs >= note.EndTimeMs)
+            {
+                note.AudioStopped = true;
+                _playbackHeldNotes.Remove(note.NoteNumber);
+                SoundEngine?.NoteOff(note.NoteNumber);
+            }
+        }
+    }
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth;
@@ -107,18 +232,64 @@ public sealed class VisualizerControl : FrameworkElement
         }
         else
         {
-            // Hit-testable transparent background
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
         }
 
+        // Draw live rising note bars
         foreach (var block in _activeNotes)
         {
-            block.Draw(dc, _hue, SolidColor, _rng);
+            block.Draw(dc, _hue, SolidColor, _minMidiNote, _rng);
+        }
+
+        // Draw downward-falling tutorial notes
+        if (_isPlaybackMode)
+        {
+            DrawFallingPlaybackNotes(dc, w, h);
+        }
+
+        foreach (var p in _globalParticles)
+        {
+            p.Draw(dc, _rng);
         }
 
         if (ShowKeys)
         {
             DrawPiano(dc, w, h);
+        }
+    }
+
+    private void DrawFallingPlaybackNotes(DrawingContext dc, double width, double height)
+    {
+        double keyboardTop = ShowKeys ? height - WhiteKeyHeight : height;
+        double lookAheadMs = (keyboardTop / FallSpeedPxPerMs) + 300;
+
+        foreach (var note in _playbackNotes)
+        {
+            if (note.NoteNumber < _minMidiNote || note.NoteNumber > _maxMidiNote) continue;
+            if (note.EndTimeMs < _playbackTimeMs) continue;
+            if (note.StartTimeMs > _playbackTimeMs + lookAheadMs) break; // Sorted list optimization
+
+            double timeUntilHit = note.StartTimeMs - _playbackTimeMs;
+            double durationMs = note.EndTimeMs - note.StartTimeMs;
+
+            double bottomY = keyboardTop - (timeUntilHit * FallSpeedPxPerMs);
+            double barHeight = Math.Max(6, durationMs * FallSpeedPxPerMs);
+            double topY = bottomY - barHeight;
+
+            // Clamp bottom to keyboard top so the bar "drains" into the pressed key
+            if (bottomY > keyboardTop)
+            {
+                barHeight = Math.Max(0, keyboardTop - topY);
+                bottomY = keyboardTop;
+            }
+
+            if (barHeight <= 0 || bottomY < 0) continue;
+
+            double x = GetNoteXPosition(note.NoteNumber, width);
+            double noteW = GetNoteWidth(note.NoteNumber, width);
+            Brush fill = GetStyleBrush(note.NoteNumber, VisualStyle, SolidColor, _hue, _minMidiNote, _rng);
+
+            dc.DrawRoundedRectangle(fill, null, new Rect(x, topY, noteW, barHeight), 2, 2);
         }
     }
 
@@ -133,7 +304,7 @@ public sealed class VisualizerControl : FrameworkElement
         var keyBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x45, 0x45, 0x55)), 1);
 
         // White keys
-        for (int note = MinMidiNote; note <= MaxMidiNote; note++)
+        for (int note = _minMidiNote; note <= _maxMidiNote; note++)
         {
             if (IsBlackKey(note)) continue;
 
@@ -165,7 +336,7 @@ public sealed class VisualizerControl : FrameworkElement
             90);
         var blackHeldBrush = new SolidColorBrush(Color.FromRgb(0x6C, 0x63, 0xFF));
 
-        for (int note = MinMidiNote; note <= MaxMidiNote; note++)
+        for (int note = _minMidiNote; note <= _maxMidiNote; note++)
         {
             if (!IsBlackKey(note)) continue;
 
@@ -181,6 +352,8 @@ public sealed class VisualizerControl : FrameworkElement
 
     private bool IsNoteHeld(int note)
     {
+        if (_playbackHeldNotes.Contains(note)) return true;
+
         foreach (var b in _activeNotes)
         {
             if (b.Note == note && b.Held) return true;
@@ -190,7 +363,7 @@ public sealed class VisualizerControl : FrameworkElement
 
     internal double GetWhiteKeyWidth(double canvasWidth)
     {
-        double baseW = canvasWidth / WhiteKeyCount;
+        double baseW = canvasWidth / _whiteKeyCount;
         return KeyStyle == KeyStyle.ThinTapered ? baseW * 0.95 : baseW;
     }
 
@@ -199,7 +372,7 @@ public sealed class VisualizerControl : FrameworkElement
     internal double GetKeyboardOffset(double canvasWidth)
     {
         if (KeyStyle == KeyStyle.ThinTapered)
-            return (canvasWidth - GetWhiteKeyWidth(canvasWidth) * WhiteKeyCount) / 2.0;
+            return (canvasWidth - GetWhiteKeyWidth(canvasWidth) * _whiteKeyCount) / 2.0;
         return 0;
     }
 
@@ -212,7 +385,7 @@ public sealed class VisualizerControl : FrameworkElement
     internal double GetNoteXPosition(int midiNote, double canvasWidth)
     {
         int whiteIndex = 0;
-        for (int i = MinMidiNote; i < midiNote; i++)
+        for (int i = _minMidiNote; i < midiNote; i++)
         {
             if (!IsBlackKey(i)) whiteIndex++;
         }
@@ -231,7 +404,6 @@ public sealed class VisualizerControl : FrameworkElement
     internal double GetNoteWidth(int midiNote, double canvasWidth) =>
         IsBlackKey(midiNote) ? GetBlackKeyWidth(canvasWidth) : GetWhiteKeyWidth(canvasWidth);
 
-    // Mouse click-to-play support for testing without a physical MIDI keyboard
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
@@ -265,11 +437,10 @@ public sealed class VisualizerControl : FrameworkElement
         double blackH = WhiteKeyHeight * 0.64;
         double top = ActualHeight - WhiteKeyHeight;
 
-        // Check black keys first
         if (pos.Y <= top + blackH)
         {
             double blackW = GetBlackKeyWidth(w);
-            for (int note = MinMidiNote; note <= MaxMidiNote; note++)
+            for (int note = _minMidiNote; note <= _maxMidiNote; note++)
             {
                 if (!IsBlackKey(note)) continue;
                 double x = GetNoteXPosition(note, w);
@@ -277,10 +448,9 @@ public sealed class VisualizerControl : FrameworkElement
             }
         }
 
-        // Check white keys
         double whiteW = GetWhiteKeyWidth(w);
         double whiteX = GetKeyboardOffset(w);
-        for (int note = MinMidiNote; note <= MaxMidiNote; note++)
+        for (int note = _minMidiNote; note <= _maxMidiNote; note++)
         {
             if (IsBlackKey(note)) continue;
             if (pos.X >= whiteX && pos.X <= whiteX + whiteW) return note;
@@ -289,6 +459,35 @@ public sealed class VisualizerControl : FrameworkElement
 
         return null;
     }
+
+    internal static Brush GetStyleBrush(int note, VisualStyle style, Color solidColor, double hue, int minNote, Random rng)
+    {
+        if (style == VisualStyle.Rainbow)
+            return new SolidColorBrush(HslToColor((note - minNote) * 4.0, 0.8, 0.5));
+        if (style is VisualStyle.Solid or VisualStyle.SolidParticles)
+            return new SolidColorBrush(solidColor);
+        if (style is VisualStyle.Rgb or VisualStyle.RgbParticles)
+            return new SolidColorBrush(HslToColor(hue, 1.0, 0.5));
+        if (style == VisualStyle.Fire)
+        {
+            double flicker = rng.NextDouble() * 20.0;
+            return new LinearGradientBrush(
+                HslToColor(20 + flicker, 1.0, 0.4),
+                HslToColor(55 + flicker, 1.0, 0.6),
+                90);
+        }
+        return new SolidColorBrush(Colors.Cyan);
+    }
+
+    internal static Color GetStyleColor(int note, VisualStyle style, Color solidColor, double hue, int minNote, Random rng) => style switch
+    {
+        VisualStyle.Rgb or VisualStyle.RgbParticles => HslToColor(hue, 1.0, 0.5),
+        VisualStyle.Solid or VisualStyle.SolidParticles => solidColor,
+        VisualStyle.Rainbow => HslToColor((note - minNote) * 4.0, 0.8, 0.5),
+        VisualStyle.Fire => HslToColor(rng.NextDouble() * 30, 1.0, 0.5),
+        VisualStyle.Lightning => Colors.Cyan,
+        _ => Colors.White
+    };
 
     internal static Color HslToColor(double h, double s, double l)
     {
@@ -306,7 +505,7 @@ public sealed class VisualizerControl : FrameworkElement
         else { r1 = c; g1 = 0; b1 = x; }
 
         return Color.FromRgb(
-            (byte)Math.Clamp((r1 + m) * 255, 0, 255),
+                    (byte)Math.Clamp((r1 + m) * 255, 0, 255),
             (byte)Math.Clamp((g1 + m) * 255, 0, 255),
             (byte)Math.Clamp((b1 + m) * 255, 0, 255));
     }
@@ -385,7 +584,7 @@ public sealed class VisualizerControl : FrameworkElement
             if (style is VisualStyle.SolidParticles or VisualStyle.RgbParticles or VisualStyle.Fire or VisualStyle.Lightning)
             {
                 string type = style == VisualStyle.Fire ? "fire" : style == VisualStyle.Lightning ? "lightning" : "burst";
-                Color pColor = GetBlockColor(style, solidColor, hue, rng);
+                Color pColor = GetStyleColor(note, style, solidColor, hue, owner._minMidiNote, rng);
                 for (int i = 0; i < 10; i++)
                 {
                     _particles.Add(new Particle(X + Width / 2.0, Y, pColor, type, rng));
@@ -428,34 +627,9 @@ public sealed class VisualizerControl : FrameworkElement
             }
         }
 
-        public void Draw(DrawingContext dc, double hue, Color solidColor, Random rng)
+        public void Draw(DrawingContext dc, double hue, Color solidColor, int minNote, Random rng)
         {
-            Brush fill;
-            if (_style == VisualStyle.Rainbow)
-            {
-                fill = new SolidColorBrush(HslToColor((Note - MinMidiNote) * 4.0, 0.8, 0.5));
-            }
-            else if (_style is VisualStyle.Solid or VisualStyle.SolidParticles)
-            {
-                fill = new SolidColorBrush(solidColor);
-            }
-            else if (_style is VisualStyle.Rgb or VisualStyle.RgbParticles)
-            {
-                fill = new SolidColorBrush(HslToColor(hue, 1.0, 0.5));
-            }
-            else if (_style == VisualStyle.Fire)
-            {
-                double flicker = rng.NextDouble() * 20.0;
-                fill = new LinearGradientBrush(
-                    HslToColor(20 + flicker, 1.0, 0.4),
-                    HslToColor(55 + flicker, 1.0, 0.6),
-                    90);
-            }
-            else
-            {
-                fill = new SolidColorBrush(Colors.Cyan);
-            }
-
+            Brush fill = GetStyleBrush(Note, _style, solidColor, hue, minNote, rng);
             dc.DrawRoundedRectangle(fill, null, new Rect(X, Y, Width, Height), 2, 2);
 
             foreach (var p in _particles)
@@ -463,15 +637,6 @@ public sealed class VisualizerControl : FrameworkElement
                 p.Draw(dc, rng);
             }
         }
-
-        private static Color GetBlockColor(VisualStyle style, Color solidColor, double hue, Random rng) => style switch
-        {
-            VisualStyle.Rgb or VisualStyle.RgbParticles => HslToColor(hue, 1.0, 0.5),
-            VisualStyle.Solid or VisualStyle.SolidParticles => solidColor,
-            VisualStyle.Rainbow => HslToColor(rng.NextDouble() * 360, 0.8, 0.5),
-            VisualStyle.Fire => HslToColor(rng.NextDouble() * 30, 1.0, 0.5),
-            VisualStyle.Lightning => Colors.Cyan,
-            _ => Colors.White
-        };
     }
 }
+
