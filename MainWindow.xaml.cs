@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,6 +12,8 @@ public partial class MainWindow : Window
 {
     private MidiIn? _midiIn;
     private readonly SoundEngine _soundEngine;
+    private readonly MidiSessionManager _sessionManager = new();
+    private bool _isBorderless;
 
     public MainWindow()
     {
@@ -81,6 +84,11 @@ public partial class MainWindow : Window
 
     private void OnMidiMessageReceived(object? sender, MidiInMessageEventArgs e)
     {
+        if (_sessionManager.IsRecording)
+        {
+            _sessionManager.RecordRawMessage(e.RawMessage);
+        }
+
         if (e.MidiEvent is NoteOnEvent noteOn)
         {
             if (noteOn.Velocity > 0)
@@ -132,6 +140,14 @@ public partial class MainWindow : Window
 
     private void RefreshMidi_Click(object sender, RoutedEventArgs e) => LoadMidiDevices();
 
+    private void KeyRangeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Visualizer is null || KeyRangeCombo.SelectedItem is not ComboBoxItem item) return;
+        if (int.TryParse(item.Tag?.ToString(), out int keyCount))
+        {
+            Visualizer.SetKeyRange(keyCount);
+        }
+    }
     private void StyleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (Visualizer is null || StyleCombo.SelectedItem is not ComboBoxItem item) return;
@@ -182,6 +198,7 @@ public partial class MainWindow : Window
         RootBorder.Background = transparent
             ? Brushes.Transparent
             : (Brush)FindResource("BgDarkBrush");
+        RootBorder.BorderThickness = transparent ? new Thickness(0) : new Thickness(1);
     }
 
     private void SoundCheck_Changed(object sender, RoutedEventArgs e)
@@ -209,6 +226,145 @@ public partial class MainWindow : Window
             {
                 MessageBox.Show($"Could not load SoundFont:\n{ex.Message}", "SoundFont Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+        }
+    }
+
+    // --- Record & Falling-Note MIDI Playback ---
+
+    private void RecordButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_sessionManager.IsRecording)
+        {
+            _sessionManager.StartRecording();
+            RecordButton.Content = "■ Stop Rec";
+            RecordButton.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x55, 0x55));
+        }
+        else
+        {
+            RecordButton.Content = "● Rec";
+            RecordButton.ClearValue(ForegroundProperty);
+
+            var saveDialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Save Recorded MIDI Performance",
+                Filter = "MIDI File (*.mid)|*.mid",
+                FileName = $"Recording_{DateTime.Now:yyyyMMdd_HHmmss}.mid"
+            };
+
+            if (saveDialog.ShowDialog() == true)
+            {
+                _sessionManager.StopAndSaveRecording(saveDialog.FileName);
+            }
+            else
+            {
+                _sessionManager.StopAndSaveRecording(Path.Combine(Path.GetTempPath(), "discarded.mid"));
+            }
+        }
+    }
+
+    private void LoadMidiButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select a MIDI File (.mid) for Tutorial Playback",
+            Filter = "MIDI Files (*.mid;*.midi)|*.mid;*.midi|All Files (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            try
+            {
+                var notes = MidiSessionManager.LoadMidiFile(dialog.FileName);
+                Visualizer.LoadPlaybackNotes(notes);
+                PlayPauseButton.IsEnabled = true;
+                StopPlaybackButton.IsEnabled = true;
+                PlayPauseButton.Content = "❚❚ Pause";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Could not load MIDI file:\n{ex.Message}", "MIDI Load Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Visualizer.IsPlayingBack)
+        {
+            Visualizer.PausePlayback();
+            PlayPauseButton.Content = "▶ Play";
+        }
+        else
+        {
+            Visualizer.ResumePlayback();
+            PlayPauseButton.Content = "❚❚ Pause";
+        }
+    }
+
+    private void StopPlaybackButton_Click(object sender, RoutedEventArgs e)
+    {
+        Visualizer.StopPlayback();
+        PlayPauseButton.Content = "▶ Play";
+        PlayPauseButton.IsEnabled = false;
+        StopPlaybackButton.IsEnabled = false;
+    }
+
+    // --- Borderless OBS Overlay Toggle & Window Chrome ---
+
+    private void ToggleBorderless_Click(object sender, RoutedEventArgs e) => SetBorderless(!_isBorderless);
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F11)
+        {
+            SetBorderless(!_isBorderless);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && _isBorderless)
+        {
+            SetBorderless(false);
+            e.Handled = true;
+        }
+    }
+
+    private void Visualizer_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        // Double-click the visualizer area (above the piano keys) to toggle borderless mode
+        if (e.GetPosition(Visualizer).Y < Visualizer.ActualHeight - 50)
+        {
+            SetBorderless(!_isBorderless);
+        }
+    }
+
+    private void Visualizer_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // Allow dragging the window when in borderless mode if clicking above the piano keys
+        if (_isBorderless && e.GetPosition(Visualizer).Y < Visualizer.ActualHeight - 50)
+        {
+            DragMove();
+        }
+    }
+
+    private void SetBorderless(bool borderless)
+    {
+        _isBorderless = borderless;
+        if (borderless)
+        {
+            TitleBarRow.Height = new GridLength(0);
+            ControlsRow.Height = new GridLength(0);
+            TitleBarBorder.Visibility = Visibility.Collapsed;
+            ControlsBarBorder.Visibility = Visibility.Collapsed;
+            RootBorder.CornerRadius = new CornerRadius(0);
+            RootBorder.BorderThickness = new Thickness(0);
+        }
+        else
+        {
+            TitleBarRow.Height = new GridLength(38);
+            ControlsRow.Height = GridLength.Auto;
+            TitleBarBorder.Visibility = Visibility.Visible;
+            ControlsBarBorder.Visibility = Visibility.Visible;
+            RootBorder.CornerRadius = new CornerRadius(10);
+            RootBorder.BorderThickness = TransparentCheck.IsChecked == true ? new Thickness(0) : new Thickness(1);
         }
     }
 
