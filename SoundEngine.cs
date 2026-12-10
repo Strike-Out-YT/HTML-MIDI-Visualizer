@@ -105,6 +105,21 @@ public sealed class SoundEngine : IDisposable
             }
         }
     }
+    
+    public void AllNotesOff()
+    {
+        lock (_lock)
+        {
+            _synthesizer?.NoteOffAll(false);
+            if (_fallbackMidiOut is not null)
+            {
+                for (int note = 0; note < 128; note++)
+                {
+                    _fallbackMidiOut.Send(MidiMessage.StopNote(note, 0, 1).RawData);
+                }
+            }
+        }
+    }
 
     public void Dispose()
     {
